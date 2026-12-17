@@ -97,6 +97,63 @@ def build(path, colour_sets, cubes_per_group=1, pid_per_tri=True):
                     '3dmodel.model" Id="rel0"/></Relationships>')
 
 
+def build_project(path, palette, part_extruders, paints):
+    """Bambu/Orca project 3MF: palette in project_settings.config,
+    part->filament assignment in model_settings.config, per-face
+    paint_color on the cube triangles (cycled; None = unpainted)."""
+    import json as _json
+    verts = "\n".join(f'<vertex x="{x}" y="{y}" z="{z}"/>'
+                      for x, y, z in VERTS)
+    tris = []
+    for i, (a, b, c) in enumerate(TRIS):
+        p = paints[i % len(paints)]
+        paint_attr = f' paint_color="{p}"' if p else ""
+        tris.append(f'<triangle{paint_attr} v1="{a}" v2="{b}" v3="{c}"/>')
+    model = MODEL_TMPL.format(
+        groups="",
+        objects=(f'<object id="1" type="model"><mesh>'
+                 f"<vertices>{verts}</vertices>"
+                 f"<triangles>{''.join(tris)}</triangles>"
+                 f"</mesh></object>"),
+        items='<item objectid="1"/>')
+    parts = "".join(
+        f'<part id="{i + 1}" subtype="normal_part">'
+        f'<metadata key="name" value="part {i + 1}"/>'
+        f'<metadata key="extruder" value="{e}"/></part>'
+        for i, e in enumerate(part_extruders))
+    model_settings = (
+        '<?xml version="1.0"?><config><object id="1">'
+        '<metadata key="name" value="cube"/>'
+        '<metadata key="extruder" value="1"/>'
+        f"{parts}</object></config>")
+    project_settings = _json.dumps({
+        "filament_colour": palette,
+        "filament_type": ["PLA"] * len(palette),
+        "filament_density": [1.24] * len(palette),
+    })
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>\n'
+                    '<Types xmlns="http://schemas.openxmlformats.org/'
+                    'package/2006/content-types">'
+                    '<Default Extension="model" ContentType="application/'
+                    'vnd.ms-package.3dmanufacturing-3dmodel+xml"/>'
+                    '<Default Extension="rels" ContentType="application/'
+                    'vnd.openxmlformats-package.relationships+xml"/>'
+                    '<Default Extension="config" ContentType="text/xml"/>'
+                    '</Types>')
+        zf.writestr("3D/3dmodel.model", model)
+        zf.writestr("Metadata/project_settings.config", project_settings)
+        zf.writestr("Metadata/model_settings.config", model_settings)
+        zf.writestr("_rels/.rels",
+                    '<?xml version="1.0" encoding="UTF-8"?>\n'
+                    '<Relationships xmlns="http://schemas.openxmlformats.'
+                    'org/package/2006/relationships">'
+                    '<Relationship Type="http://schemas.microsoft.com/'
+                    '3dmanufacturing/2013/01/3dmodel" Target="/3D/'
+                    '3dmodel.model" Id="rel0"/></Relationships>')
+
+
 if __name__ == "__main__":
     import os
     outdir = sys.argv[1] if len(sys.argv) > 1 else "."
@@ -120,4 +177,23 @@ if __name__ == "__main__":
     build(os.path.join(outdir, "test_objpid.3mf"), [
         ["#FF0000"], ["#FF4500"], ["#FFA500"],
         ["#00FF00"], ["#0000FF"], ["#8B00FF"]], pid_per_tri=False)
+    # Bambu/Orca project files.
+    # 6 filaments, 5 used by parts + paint (filament 4 only via paint):
+    # the two reds merge, unused blue is trimmed -> 4 slots.
+    build_project(os.path.join(outdir, "test_project6.3mf"),
+                  ["#FF0000", "#FA0505", "#00FF00",
+                   "#0000FF", "#FFFFFF", "#000000"],
+                  part_extruders=[1, 2, 3, 5, 6],
+                  paints=["8", "1C", "1C89", None])
+    # 4 filaments all used -> no-op.
+    build_project(os.path.join(outdir, "test_project4.3mf"),
+                  ["#FF0000", "#00FF00", "#0000FF", "#FFFF00"],
+                  part_extruders=[1, 2, 3, 4],
+                  paints=[None])
+    # 6-filament palette, only 3 used -> trim, no merge.
+    build_project(os.path.join(outdir, "test_project_trim.3mf"),
+                  ["#FF0000", "#00FF00", "#0000FF",
+                   "#FFFF00", "#FF00FF", "#00FFFF"],
+                  part_extruders=[1, 2, 3],
+                  paints=[None])
     print("test files written to", outdir)

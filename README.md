@@ -19,20 +19,39 @@ python3 colourfold.py model.3mf --target 3       # merge down to 3 colours
 
 ## How it works
 
-1. Parse the 3MF (a zip; model XML is `3D/3dmodel.model`).
-2. Collect every `<colorgroup>` and count how often each colour is actually
-   used (per-vertex `p1/p2/p3` references; a triangle without them defaults
-   to colour index 0 per the 3MF spec, and an object-level `pid` is
-   inherited by its triangles — both cases are handled).
-3. Agglomerative average-linkage clustering by CIEDE2000 until `target`
-   colours remain. Each cluster's representative is its most-used member.
-4. Rewrite every colorgroup to the merged palette and remap all triangle
-   colour indices. Other zip entries (thumbnails, metadata, relationships)
-   are copied verbatim.
+ColourFold understands both colour encodings found in real downloads:
+
+- **Bambu Studio / OrcaSlicer project 3MFs** (MakerWorld-style): palette
+  from `Metadata/project_settings.config` (`filament_colour`), part →
+  filament assignment from `Metadata/model_settings.config`, and per-face
+  painting from triangle `paint_color` attributes (the MMU subdivision
+  encoding, decoded and re-encoded leaf by leaf). Multi-file projects
+  (`3D/Objects/*.model` reached through components) are handled.
+- **Standard 3MF colour groups**: `<colorgroup>` (incl. OpenSCAD's
+  `m:colorgroup`) and `<basematerials>`, with per-vertex `p1/p2/p3`
+  indices, object-level `pid` inheritance, and the spec's index-0
+  default for triangles without indices.
+
+Then, for either format:
+
+1. Count how often each colour is actually used (painted surface area
+   for project files; vertex references for colour groups). Unused
+   palette entries don't take a slot.
+2. Agglomerative average-linkage clustering by CIEDE2000 until `target`
+   colours remain. Each cluster's survivor is its most-used member — a
+   real colour from the model, never an invented average.
+3. Rewrite the file: merged palette, remapped triangle indices /
+   extruders / paint leaves, per-filament settings carried over from
+   the survivor filament. Geometry (vertices, triangle winding) is
+   never touched; unrelated zip entries are copied verbatim.
+4. Print the merge report: every merged colour and its ΔE00 move.
+
+A file with no colour information at all is an error, not a silent
+pass-through.
 
 ## Verified
 
-`python3 tests/verify.py` — all checks pass (2026-12-09):
+`python3 tests/verify.py` — all checks pass (2026-12-13):
 
 | test file | colours | result |
 |---|---|---|
@@ -41,6 +60,23 @@ python3 colourfold.py model.3mf --target 3       # merge down to 3 colours
 | test4.3mf | 4 → 4 | no-op, file copied through |
 | test_multi.3mf (2 colorgroups, 7 distinct) | 7 → 4 | pass |
 | test_objpid.3mf (object-level pid, no per-triangle indices) | 6 → 4 | pass, 72 triangles |
+| test_project6.3mf (Bambu/Orca project, parts + paint) | 6 → 4 | pass: palette, extruders, paint leaves, geometry all re-checked |
+| test_project4.3mf | 4 → 4 | no-op |
+| test_project_trim.3mf (6-filament palette, 3 used) | 3 → 3 | unused filaments trimmed |
+
+Also verified outside the test suite (2026-12-13):
+
+- **Palette Fit's public demo files** (`six-colour-demo.3mf`,
+  `painted-demo.3mf` from DesignMaster-Solutions/u1-palette-fit):
+  six-colour merges the two reds (ΔE00 1.05) and trims the unused blue;
+  painted-demo's `paint_color` leaves remap exactly per the slot plan,
+  geometry byte-identical.
+- **Multi-file project structure** (`3D/Objects/*.model` via components,
+  colliding object ids across files): part → filament mapping and paint
+  rewrite in the referenced files both check out.
+- **Paint codec**: exact round-trip on the published sample values
+  (`8`, `1C`, `1C89`) and a state sweep 0–16.
+- A colourless 3MF now errors clearly instead of passing through.
 
 CIEDE2000 sanity: red vs green ΔE00 = 86.6; red vs near-identical red = 0.63.
 Output is deterministic — same input gives the same palette every run
@@ -58,24 +94,33 @@ Merged 8 colours -> 4: ['#FFD700', '#8B00FF', '#008000', '#00BFFF']
 
 ## Honest limits
 
-- Tested on generated 3MF files that mirror OrcaSlicer's export structure
-  (colorgroup + per-triangle `pid`/`p1`/`p2`/`p3`, and object-level `pid`).
-  A corpus of real downloaded multicolour models is the remaining validation
-  step before calling it done — the tool reports what it merged, so any
-  bad merge is visible in the report.
+- Verification so far is structural: outputs re-parse, every colour
+  reference lands in range, geometry is unchanged, paint leaves remap
+  exactly. A rewritten file has not yet been sliced in Snapmaker Orca
+  or printed on a physical U1 — that remains the next validation step,
+  and the merge report makes any bad merge visible before slicing.
+- Painted-area weighting treats the subtriangles of a paint split as
+  equal-area. That only influences which colour survives a merge, never
+  the geometry or the remap correctness.
+- In project files, per-filament settings lists are carried over by
+  matching list length against the filament count (the survivor
+  filament's entry wins each slot). Exotic nested per-filament data
+  beyond flat lists is left as-is.
 - Merging is lossy by design: with 8 colours forced into 4, some colours
   move a long way (ΔE00 up to ~50 in the stress test). The report shows
   every move, so the user decides whether the result is acceptable.
   Typical 5–6 colour downloads merge much more gently.
-- Only `<colorgroup>` colour data is merged. Files using
-  `<basematerials>` alone (one material per object, no colour group) are
-  left untouched and reported as such.
 
-## Why this doesn't collide with existing Phase 2 entries
+## Relation to existing Phase 2 entries
 
-- **U1 Palette Fit** tells you which of your spools to load for a
-  downloaded 3MF. It never modifies the file, and it cannot help at all
-  when the model has more colours than slots. ColourFold rewrites the file.
+- **U1 Palette Fit** plans which of *your spools* go in the four slots,
+  and since its 10 Dec update it can also write a 4-slot 3MF mapped to
+  the spools you picked (Bambu/Orca project files). ColourFold answers
+  the earlier question — *make this file 4 colours* — with no spool
+  list: it merges the model's own colours, and it also rewrites
+  standard colour-group 3MFs (incl. OpenSCAD exports), which Palette
+  Fit's writer declines. The two compose: ColourFold first, then
+  Palette Fit to map the four slots onto your shelf.
 - **Fourload** splits a plate into several ≤4-colour jobs instead of
   merging — a different answer to the same limit.
 - **any2orca / Any2u1** convert slicer formats; they never merge colours.
@@ -92,7 +137,10 @@ Merged 8 colours -> 4: ['#FFD700', '#8B00FF', '#008000', '#00BFFF']
 
 ## Status
 
-Prototype verified 2026-12-09. Next: real-model test corpus (5–10
-downloaded multicolour 3MFs), then post to the Innovation Fund Phase 2
-forum section. Deadline 2026-12-24 23:59 UTC; community voting opens
-~Dec 17–18, so posting by ~Dec 15 keeps the full voting window.
+Submitted to Innovation Fund Phase 2 on 2026-12-10:
+https://forum.snapmaker.com/t/colourfold-fit-any-multicolour-3mf-into-the-u1s-4-toolheads/44843
+
+2026-12-13 update: Bambu/Orca project-file support (filament palette,
+part extruders, `paint_color` rewriting, multi-file projects),
+`<basematerials>` support, and a hard error for colourless files.
+Community voting opens ~Dec 17–18; deadline 2026-12-24 23:59 UTC.

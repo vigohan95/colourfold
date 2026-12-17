@@ -2,9 +2,13 @@
 """ColourFold — merge a multicolour 3MF down to N colours (default 4) so it fits
 the Snapmaker U1's four toolheads.
 
-Reads a 3MF, finds every <colorgroup>, clusters the used colours by CIEDE2000
-until only `target` remain, rewrites the file with the merged palette, and
-writes a merge report (which colours were merged, how far each moved in dE00).
+Reads a 3MF, finds its colours — core-spec colour groups
+(<colorgroup>/<basematerials>) or a Bambu/Orca project palette
+(project_settings filament_colour + model_settings extruders +
+paint_color face painting) — clusters the used colours by CIEDE2000
+until only `target` remain, rewrites the file with the merged palette,
+and writes a merge report (which colours were merged, how far each
+moved in dE00).
 
 No printer needed: input and output are plain 3MF files. Pure stdlib.
 
@@ -16,6 +20,7 @@ Usage:
 import argparse
 import json
 import math
+import re
 import sys
 import zipfile
 from collections import Counter, defaultdict
@@ -163,27 +168,31 @@ def iter_elements(root, name):
             yield el
 
 
-def analyse(root):
-    """Collect colorgroups, colour usage, and every triangle's colour refs.
+def analyse_root(root):
+    """Collect colour groups, colour usage, and triangle colour refs.
 
-    Returns (groups, usage, tri_refs) where:
-      groups: {group_id: [hex, ...]}
-      usage: Counter of hex colour -> number of vertex references
-      tri_refs: list of (triangle_element, group_id, [p1, p2, p3]) for
-                triangles that carry per-vertex colour indices.
+    Handles both colour containers in the wild: <colorgroup> (3MF
+    materials extension, incl. OpenSCAD's m:colorgroup) and
+    <basematerials> (core spec). Returns (groups, kinds, usage) where
+    groups maps group_id -> [hex, ...] and kinds maps group_id ->
+    "colorgroup" | "basematerials".
     """
     groups = {}
+    kinds = {}
     for cg in iter_elements(root, "colorgroup"):
         gid = cg.get("id")
-        colours = []
-        for c in cg:
-            if _local(c.tag) == "color":
-                colours.append(c.get("color"))
+        colours = [c.get("color") for c in cg if _local(c.tag) == "color"]
         if gid is not None:
             groups[gid] = colours
+            kinds[gid] = "colorgroup"
+    for bm in iter_elements(root, "basematerials"):
+        gid = bm.get("id")
+        colours = [c.get("color") for c in bm if _local(c.tag) == "base"]
+        if gid is not None:
+            groups[gid] = colours
+            kinds[gid] = "basematerials"
 
     usage = Counter()
-    tri_refs = []
     for obj in iter_elements(root, "object"):
         obj_pid = obj.get("pid")
         for mesh in obj:
@@ -201,17 +210,19 @@ def analyse(root):
                         continue
                     ps = [tri.get("p1"), tri.get("p2"), tri.get("p3")]
                     if any(p is None for p in ps):
-                        # No per-vertex indices: spec default is index 0.
-                        idx = [0, 0, 0]
-                        missing = True
+                        idx = [0, 0, 0]  # spec default: index 0
                     else:
                         idx = [int(p) for p in ps]
-                        missing = False
                     for i in idx:
                         if 0 <= i < len(groups[pid]):
                             usage[groups[pid][i]] += 1
-                    tri_refs.append((tri, pid, idx, missing))
-    return groups, usage, tri_refs
+    return groups, kinds, usage
+
+
+def analyse(root):
+    """Back-compat wrapper: (groups, usage, []) for a single root."""
+    groups, _kinds, usage = analyse_root(root)
+    return groups, usage, []
 
 
 # --------------------------------------------------------------------------
@@ -296,21 +307,26 @@ def build_plan(groups, usage, target):
             "remap": remap}
 
 
-def apply_plan(root, plan):
-    """Rewrite colorgroups to the merged palette and remap triangle refs."""
+def apply_plan_root(root, plan, kinds, key_prefix):
+    """Rewrite one model file's colour groups to the merged palette and
+    remap its triangle refs. Plan remap keys are f"{key_prefix}#{gid}"."""
     if not plan["merged"]:
         return 0
     remapped = 0
     reps = plan["output_colours"]
-    for cg in iter_elements(root, "colorgroup"):
-        gid = cg.get("id")
-        if gid not in plan["remap"]:
-            continue
-        for child in list(cg):
-            cg.remove(child)
-        for colour in reps:
-            child = ET.SubElement(cg, "color")
-            child.set("color", colour)
+    for container_name, child_name in (("colorgroup", "color"),
+                                       ("basematerials", "base")):
+        for cg in iter_elements(root, container_name):
+            gid = cg.get("id")
+            if f"{key_prefix}#{gid}" not in plan["remap"]:
+                continue
+            for child in list(cg):
+                cg.remove(child)
+            for i, colour in enumerate(reps):
+                child = ET.SubElement(cg, child_name)
+                if child_name == "base":
+                    child.set("name", f"ColourFold {i + 1}")
+                child.set("color", colour)
     for obj in iter_elements(root, "object"):
         obj_pid = obj.get("pid")
         for mesh in obj:
@@ -323,9 +339,10 @@ def apply_plan(root, plan):
                     if _local(tri.tag) != "triangle":
                         continue
                     pid = tri.get("pid") or obj_pid
-                    if pid is None or pid not in plan["remap"]:
+                    key = f"{key_prefix}#{pid}"
+                    if pid is None or key not in plan["remap"]:
                         continue
-                    table = plan["remap"][pid]
+                    table = plan["remap"][key]
                     changed = False
                     for attr in ("p1", "p2", "p3"):
                         old = tri.get(attr)
@@ -346,39 +363,470 @@ def apply_plan(root, plan):
 
 
 # --------------------------------------------------------------------------
+# Bambu/Orca project files: filament palette + paint_color
+#
+# MakerWorld-style downloads are Bambu Studio / OrcaSlicer *project* 3MFs:
+# the palette lives in Metadata/project_settings.config (filament_colour),
+# part->filament assignment in Metadata/model_settings.config (extruder
+# metadata), and per-face painting in triangle paint_color attributes
+# (the Prusa/Bambu MMU subdivision encoding). None of that is visible to
+# the core-spec colour-group path above, so project files get their own
+# reader/rewriter here. The paint codec below was derived from the format
+# and verified by exact round-trip on published sample values
+# ("8" -> filament 2, "1C" -> filament 4, "1C89" -> split tree).
+# --------------------------------------------------------------------------
+
+def decode_paint(s):
+    """Decode a paint_color hex string to a tree:
+    ("leaf", state) | ("split", split_type, [children]).
+    State 0 = inherit the part's filament; state N = filament N (1-based).
+    Split type k splits a triangle into k+1 subtriangles."""
+    bits = []
+    for ch in reversed(s.strip()):
+        v = int(ch, 16)
+        for i in range(4):
+            bits.append((v >> i) & 1)
+    pos = [0]
+
+    def read(n):
+        v = 0
+        for k in range(n):
+            bit = bits[pos[0]] if pos[0] < len(bits) else 0
+            v |= bit << k
+            pos[0] += 1
+        return v
+
+    def node(depth=0):
+        if depth > 32 or pos[0] > 8192:
+            raise ValueError("paint_color tree too deep")
+        st = read(2)
+        if st == 0:
+            state = read(2)
+            if state == 3:
+                total = 3
+                while True:
+                    v = read(2)
+                    total += v
+                    if v < 3:
+                        break
+                state = total
+            return ("leaf", state)
+        return ("split", st, [node(depth + 1) for _ in range(st + 1)])
+
+    tree = node()
+    if any(bits[pos[0]:]):
+        raise ValueError("paint_color has trailing non-zero bits")
+    return tree
+
+
+def encode_paint(tree):
+    """Inverse of decode_paint. Trailing all-zero nibbles are dropped,
+    matching how slicers write the attribute."""
+    bits = []
+
+    def write(v, n):
+        for k in range(n):
+            bits.append((v >> k) & 1)
+
+    def node(t):
+        if t[0] == "leaf":
+            write(0, 2)
+            s = t[1]
+            while s >= 3:
+                write(3, 2)
+                s -= 3
+            write(s, 2)
+        else:
+            write(t[1], 2)
+            for c in t[2]:
+                node(c)
+
+    node(tree)
+    groups = []
+    for i in range(0, len(bits), 4):
+        groups.append(sum(b << k for k, b in enumerate(bits[i:i + 4])))
+    while len(groups) > 1 and groups[-1] == 0:
+        groups.pop()
+    return "".join(f"{g:X}" for g in reversed(groups))
+
+
+def paint_leaves(tree, frac=1.0):
+    """[(state, area_fraction)] for every leaf. Subtriangles of a split
+    are weighted equally (exact split geometry varies by which edges
+    were split; equal weights are plenty for choosing merge survivors)."""
+    if tree[0] == "leaf":
+        return [(tree[1], frac)]
+    out = []
+    for c in tree[2]:
+        out.extend(paint_leaves(c, frac / len(tree[2])))
+    return out
+
+
+def remap_paint(tree, slot_of):
+    """slot_of: filament index (1-based) -> new slot (1-based).
+    State 0 (inherit) stays 0; states past the palette are left alone."""
+    if tree[0] == "leaf":
+        s = tree[1]
+        return ("leaf", slot_of[s] if s in slot_of else s)
+    return ("split", tree[1], [remap_paint(c, slot_of) for c in tree[2]])
+
+
+def _find_entry(edict, suffix):
+    for name in edict:
+        if name.lower().replace("\\", "/").endswith(suffix):
+            return name
+    return None
+
+
+def _norm_filament(f):
+    """model_settings extruder 0 means 'unset' -> filament 1."""
+    return 1 if f == 0 else f
+
+
+def _parse_model_settings(edict):
+    """{object_id: (extruder, [part extruders])}, entry name or None."""
+    name = _find_entry(edict, "metadata/model_settings.config")
+    if name is None:
+        return {}, None
+    try:
+        root = ET.fromstring(edict[name])
+    except ET.ParseError:
+        return {}, name
+    objs = {}
+    for obj in root.iter():
+        if _local(obj.tag) != "object":
+            continue
+        oid = obj.get("id")
+        extr, parts = 1, []
+        for child in obj:
+            if _local(child.tag) == "metadata" and \
+                    child.get("key") == "extruder":
+                extr = int(child.get("value") or 1)
+            elif _local(child.tag) == "part":
+                pe = extr
+                for m in child:
+                    if _local(m.tag) == "metadata" and \
+                            m.get("key") == "extruder":
+                        pe = int(m.get("value") or extr)
+                parts.append(pe)
+        if oid is not None:
+            objs[oid] = (extr, parts)
+    return objs, name
+
+
+def _tri_area(verts, tri):
+    try:
+        a = verts[int(tri.get("v1"))]
+        b = verts[int(tri.get("v2"))]
+        c = verts[int(tri.get("v3"))]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 1.0
+    ux, uy, uz = (b[i] - a[i] for i in range(3))
+    vx, vy, vz = (c[i] - a[i] for i in range(3))
+    cx, cy, cz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+    return 0.5 * math.sqrt(cx * cx + cy * cy + cz * cz)
+
+
+def _parse_meshes(root):
+    """({object_id: [(area, paint_str|None)]}, {object_id: [(entry|None,
+    component_objectid)]}) for one .model file."""
+    meshes, components = {}, {}
+    for obj in iter_elements(root, "object"):
+        oid = obj.get("id")
+        if oid is None:
+            continue
+        for child in obj:
+            if _local(child.tag) == "mesh":
+                verts = []
+                tris = []
+                for sub in child:
+                    if _local(sub.tag) == "vertices":
+                        for v in sub:
+                            if _local(v.tag) == "vertex":
+                                verts.append(tuple(
+                                    float(v.get(ax) or 0)
+                                    for ax in ("x", "y", "z")))
+                    elif _local(sub.tag) == "triangles":
+                        for t in sub:
+                            if _local(t.tag) == "triangle":
+                                tris.append((_tri_area(verts, t),
+                                             t.get("paint_color")))
+                meshes[oid] = tris
+            elif _local(child.tag) == "components":
+                comps = []
+                for c in child:
+                    if _local(c.tag) != "component":
+                        continue
+                    path = None
+                    for ak, av in c.attrib.items():
+                        if _local(ak) == "path":
+                            path = av.lstrip("/")
+                    comps.append((path, c.get("objectid")))
+                components[oid] = comps
+    return meshes, components
+
+
+def fold_project(edict, roots, target):
+    """Project-file path. Returns (report_part, changed_entries) or None
+    when the file has no Bambu/Orca filament palette."""
+    ps_name = _find_entry(edict, "metadata/project_settings.config")
+    if ps_name is None:
+        return None
+    try:
+        cfg = json.loads(edict[ps_name].decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    palette = cfg.get("filament_colour")
+    if not isinstance(palette, list) or not palette:
+        return None
+    n = len(palette)
+    hexes = {i + 1: str(palette[i]) for i in range(n)}
+
+    ms, ms_name = _parse_model_settings(edict)
+    main_entry = _find_entry(edict, "3d/3dmodel.model") or \
+        next(iter(roots), None)
+
+    # Default filament per mesh: direct object extruder, else via the
+    # component/part that references the mesh.
+    all_meshes = {}   # (entry, oid) -> tris
+    comp_default = {}  # (entry, oid) -> filament
+    for entry, root in roots.items():
+        meshes, components = _parse_meshes(root)
+        for oid, tris in meshes.items():
+            all_meshes[(entry, oid)] = tris
+        if entry == main_entry:
+            for parent_id, comps in components.items():
+                p_extr, p_parts = ms.get(parent_id, (1, []))
+                for idx, (path, coid) in enumerate(comps):
+                    target_entry = path or entry
+                    fil = p_parts[idx] if idx < len(p_parts) else p_extr
+                    comp_default[(target_entry, coid)] = _norm_filament(fil)
+
+    def default_filament(entry, oid):
+        if (entry, oid) in comp_default:
+            return comp_default[(entry, oid)]
+        if oid in ms:
+            return _norm_filament(ms[oid][0])
+        return 1
+
+    weights = Counter()
+    warnings = []
+    for (entry, oid), tris in all_meshes.items():
+        dflt = default_filament(entry, oid)
+        for area, paint in tris:
+            if paint:
+                try:
+                    leaves = paint_leaves(decode_paint(paint))
+                except ValueError:
+                    warnings.append(f"undecodable paint_color in {entry}")
+                    weights[dflt] += area
+                    continue
+                for state, frac in leaves:
+                    f = state if 1 <= state <= n else dflt
+                    weights[f] += area * frac
+            else:
+                weights[dflt] += area
+
+    referenced = set()
+    for extr, parts in ms.values():
+        referenced.add(_norm_filament(extr))
+        referenced.update(_norm_filament(p) for p in parts)
+    used = sorted({f for f, w in weights.items() if w > 0}
+                  | {f for f in referenced if 1 <= f <= n})
+    if not used:
+        used = list(range(1, n + 1))
+
+    usage_hex = Counter()
+    for f in used:
+        usage_hex[hexes[f]] += weights[f]
+    distinct = sorted({hexes[f] for f in used},
+                      key=lambda c: (-usage_hex[c], c))
+    if len(distinct) > target:
+        clusters, rep = cluster_colours(distinct, usage_hex, target)
+        reps = [rep(cl) for cl in clusters]
+    else:
+        clusters = [[c] for c in distinct]
+        reps = distinct
+
+    slot_of = {}
+    survivors = []
+    for si, cl in enumerate(clusters):
+        members = [f for f in used if hexes[f] in cl]
+        # Survivor filament carries the cluster's representative colour
+        # (so the rewritten palette matches the report); among filaments
+        # with that colour, the most-used one wins.
+        rep_members = [f for f in members if hexes[f] == reps[si]] or members
+        survivor = max(rep_members, key=lambda f: (weights[f], -f))
+        survivors.append(survivor)
+        for f in members:
+            slot_of[f] = si + 1
+    for f in range(1, n + 1):
+        if f not in slot_of:  # unused filament: nearest slot by dE00
+            slot_of[f] = min(
+                range(1, len(reps) + 1),
+                key=lambda s: delta_e00(hex_to_lab(hexes[f]),
+                                        hex_to_lab(reps[s - 1])))
+
+    merged = len(distinct) > target
+    trimmed = n > len(reps)
+    cluster_report = []
+    for si, cl in enumerate(clusters):
+        moves = []
+        for f in used:
+            if slot_of[f] == si + 1 and hexes[f] != reps[si]:
+                moves.append({"from": hexes[f], "to": reps[si],
+                              "from_filament": f,
+                              "dE00": round(delta_e00(hex_to_lab(hexes[f]),
+                                                      hex_to_lab(reps[si])), 2),
+                              "uses": round(weights[f], 2)})
+        cluster_report.append({"representative": reps[si],
+                               "members": cl,
+                               "total_uses": round(sum(usage_hex[c]
+                                                       for c in cl), 2),
+                               "merged_away": moves})
+    report = {
+        "format": "bambu-orca-project",
+        "merged": merged,
+        "trimmed_unused_filaments": trimmed,
+        "input_colour_count": len(used),
+        "palette_filaments": n,
+        # When nothing changes, the file keeps its original palette order.
+        "output_colours": reps if (merged or trimmed)
+        else [hexes[f] for f in range(1, n + 1)],
+        "clusters": cluster_report,
+        "filament_slots": {str(f): slot_of[f] for f in range(1, n + 1)},
+        "warnings": warnings,
+    }
+    changed = {}
+    if not (merged or trimmed):
+        return report, changed
+
+    # Rewrite project_settings: every per-filament list (length == n)
+    # takes the survivor filament's entry for each slot.
+    new_cfg = {}
+    for k, v in cfg.items():
+        if isinstance(v, list) and len(v) == n:
+            new_cfg[k] = [v[survivors[s] - 1] for s in range(len(reps))]
+        else:
+            new_cfg[k] = v
+    changed[ps_name] = json.dumps(new_cfg, ensure_ascii=False).encode("utf-8")
+
+    # Rewrite model_settings extruder metadata.
+    if ms_name is not None:
+        try:
+            ms_root = ET.fromstring(edict[ms_name])
+            for el in ms_root.iter():
+                if _local(el.tag) == "metadata" and \
+                        el.get("key") == "extruder":
+                    f = _norm_filament(int(el.get("value") or 1))
+                    el.set("value", str(slot_of.get(f, 1)))
+            changed[ms_name] = ET.tostring(
+                ms_root, encoding="UTF-8", xml_declaration=True)
+        except ET.ParseError:
+            warnings.append("model_settings.config unparseable; "
+                            "extruders not remapped")
+
+    # Rewrite paint_color attributes in every .model entry.
+    paint_re = re.compile(rb'paint_color="([0-9A-Fa-f]+)"')
+
+    def _repl(m):
+        try:
+            tree = decode_paint(m.group(1).decode("ascii"))
+        except (ValueError, UnicodeDecodeError):
+            return m.group(0)
+        return b'paint_color="' + \
+            encode_paint(remap_paint(tree, slot_of)).encode("ascii") + b'"'
+
+    for entry in roots:
+        new_data = paint_re.sub(_repl, edict[entry])
+        if new_data != edict[entry]:
+            changed[entry] = new_data
+    report["paint_triangles_remapped"] = sum(
+        len(paint_re.findall(edict[e])) for e in changed if e in roots)
+    return report, changed
+
+
+# --------------------------------------------------------------------------
 # Top level
 # --------------------------------------------------------------------------
 
 def fold(input_path, output_path, target=4, report_path=None, dry_run=False):
     with zipfile.ZipFile(input_path) as zf:
-        model_name, _, root = load_model(zf)
-        entries = [(i, zf.read(i.filename)) for i in zf.infolist()]
-        groups, usage, _ = analyse(root)
+        infos = zf.infolist()
+        edict = {i.filename: zf.read(i.filename) for i in infos}
 
-    plan = build_plan(groups, usage, target)
-    report = {
-        "input": input_path,
-        "target_colours": target,
-        "merged": plan["merged"],
-        "input_colour_count": len(plan["input_colours"]),
-        "output_colours": plan["output_colours"],
-        "clusters": plan["clusters"],
-        "colorgroups_found": len(groups),
-        "triangles_remapped": 0,
-    }
-    if plan["merged"] and not dry_run:
-        report["triangles_remapped"] = apply_plan(root, plan)
-        xml_bytes = ET.tostring(root, encoding="UTF-8", xml_declaration=True)
+    roots = {}
+    for name, data in edict.items():
+        if name.lower().endswith(".model"):
+            _register_namespaces(data)
+            try:
+                roots[name] = ET.fromstring(data)
+            except ET.ParseError:
+                pass
+    if not roots:
+        raise ValueError("no .model file found in 3MF archive")
+
+    changed = {}
+    proj = fold_project(edict, roots, target)
+
+    # Core-spec colour groups across every .model entry.
+    groups_by_key, kinds_by_entry, usage = {}, {}, Counter()
+    for entry, root in roots.items():
+        groups, kinds, u = analyse_root(root)
+        kinds_by_entry[entry] = kinds
+        for gid, cols in groups.items():
+            groups_by_key[f"{entry}#{gid}"] = cols
+        usage.update(u)
+    core_plan = build_plan(groups_by_key, usage, target) \
+        if groups_by_key else None
+
+    if proj is None and not groups_by_key:
+        raise ValueError(
+            "no colour information found: this 3MF has neither a "
+            "Bambu/Orca filament palette (project_settings.config) nor "
+            "core colour groups (colorgroup/basematerials). Nothing to "
+            "merge — check the file actually carries colours.")
+
+    triangles_remapped = 0
+    if core_plan and core_plan["merged"] and not dry_run:
+        for entry, root in roots.items():
+            triangles_remapped += apply_plan_root(
+                root, core_plan, kinds_by_entry[entry], entry)
+            changed[entry] = ET.tostring(
+                root, encoding="UTF-8", xml_declaration=True)
+
+    if proj is not None:
+        report, proj_changed = proj
+        report.update({
+            "input": input_path,
+            "target_colours": target,
+            "colorgroups_found": len(groups_by_key),
+            "triangles_remapped": triangles_remapped,
+        })
+        if not dry_run:
+            changed.update(proj_changed)
+    else:
+        report = {
+            "input": input_path,
+            "target_colours": target,
+            "format": "core-3mf",
+            "merged": core_plan["merged"],
+            "input_colour_count": len(core_plan["input_colours"]),
+            "output_colours": core_plan["output_colours"],
+            "clusters": core_plan["clusters"],
+            "colorgroups_found": len(groups_by_key),
+            "triangles_remapped": triangles_remapped,
+        }
+
+    did_change = bool(changed) and not dry_run
+    if did_change:
         with zipfile.ZipFile(output_path, "w",
                              compression=zipfile.ZIP_DEFLATED) as out:
-            for info, data in entries:
-                if info.filename == model_name:
-                    out.writestr(info.filename, xml_bytes)
-                else:
-                    out.writestr(info, data)
+            for info in infos:
+                out.writestr(info, changed.get(info.filename,
+                                               edict[info.filename]))
         report["output"] = output_path
-    elif not plan["merged"] and not dry_run:
-        # No-op: still write the output so downstream steps can use it.
+    elif not dry_run:
         import shutil
         shutil.copyfile(input_path, output_path)
         report["output"] = output_path
@@ -404,11 +852,17 @@ def main(argv=None):
         stem = args.input[:-4] if args.input.lower().endswith(".3mf") \
             else args.input
         out = stem + "_4colour.3mf"
-    report = fold(args.input, out, target=args.target,
-                  report_path=args.report, dry_run=args.dry_run)
+    try:
+        report = fold(args.input, out, target=args.target,
+                      report_path=args.report, dry_run=args.dry_run)
+    except (ValueError, zipfile.BadZipFile) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     if not report["merged"]:
+        extra = " (unused palette filaments trimmed)" \
+            if report.get("trimmed_unused_filaments") else ""
         print(f"No merge needed: {report['input_colour_count']} colour(s) "
-              f"already fit in {args.target} slots.")
+              f"already fit in {args.target} slots.{extra}")
     else:
         print(f"Merged {report['input_colour_count']} colours -> "
               f"{len(report['output_colours'])}: {report['output_colours']}")

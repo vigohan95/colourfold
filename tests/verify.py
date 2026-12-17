@@ -20,7 +20,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 
-from colourfold import delta_e00, hex_to_lab  # noqa: E402
+from colourfold import (decode_paint, delta_e00, encode_paint,  # noqa: E402
+                        hex_to_lab, paint_leaves)
 
 
 def local(tag):
@@ -65,6 +66,39 @@ def check(path, target, expect_merged):
     return groups, n_tri
 
 
+def check_project(src, out, target, expect_merged, expect_trimmed):
+    import re
+    zi, zo = zipfile.ZipFile(src), zipfile.ZipFile(out)
+    assert set(zi.namelist()) == set(zo.namelist()), "entry sets differ"
+    cfg = json.loads(zo.read("Metadata/project_settings.config"))
+    cols = cfg["filament_colour"]
+    assert len(cols) <= target, f"palette has {len(cols)} filaments"
+    for k, v in cfg.items():
+        if isinstance(v, list):
+            assert len(v) == len(cols), f"{k} length {len(v)} != palette"
+    ms = zo.read("Metadata/model_settings.config").decode()
+    exts = [int(x) for x in re.findall(r'key="extruder" value="(\d+)"', ms)]
+    assert exts and all(1 <= e <= len(cols) for e in exts), exts
+    for name in zi.namelist():
+        if not name.endswith(".model"):
+            continue
+        a, b = zi.read(name).decode(), zo.read(name).decode()
+        assert re.findall(r"<vertex[^>]*>", a) == \
+            re.findall(r"<vertex[^>]*>", b), "vertices changed"
+        ga = re.findall(r"<triangle\s[^>]*>", a)
+        gb = re.findall(r"<triangle\s[^>]*>", b)
+        assert len(ga) == len(gb), "triangle count changed"
+        for ta, tb in zip(ga, gb):
+            for at in ("v1", "v2", "v3"):
+                assert re.search(at + r'="(\d+)"', ta).group(1) == \
+                    re.search(at + r'="(\d+)"', tb).group(1), \
+                    "triangle geometry changed"
+        for p in re.findall(r'paint_color="([0-9A-Fa-f]+)"', b):
+            for st, _frac in paint_leaves(decode_paint(p)):
+                assert 0 <= st <= len(cols), f"paint state {st} out of range"
+    return cols, exts
+
+
 def main():
     import os
     os.chdir(ROOT)
@@ -102,6 +136,40 @@ def main():
               f"{n_tri} triangles checked, groups: "
               f"{ {g: len(c) for g, c in groups.items()} }")
         print("   " + r.stdout.strip().split("\n")[0])
+    # Bambu/Orca project files.
+    project_cases = [
+        ("tests/test_project6.3mf", 4, True, True),
+        ("tests/test_project4.3mf", 4, False, False),
+        ("tests/test_project_trim.3mf", 4, False, True),
+    ]
+    for src, target, expect_merged, expect_trimmed in project_cases:
+        out = src.replace(".3mf", "_out.3mf")
+        rep = src.replace(".3mf", "_report.json")
+        r = subprocess.run([sys.executable, "colourfold.py", src,
+                            "-o", out, "--report", rep],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, f"{src}: tool failed\n{r.stderr}"
+        report = json.loads(Path(rep).read_text())
+        assert report["format"] == "bambu-orca-project", report.get("format")
+        assert report["merged"] == expect_merged, \
+            f"{src}: merged={report['merged']}, expected {expect_merged}"
+        assert report["trimmed_unused_filaments"] == expect_trimmed, \
+            f"{src}: trimmed={report['trimmed_unused_filaments']}"
+        cols, exts = check_project(src, out, target,
+                                   expect_merged, expect_trimmed)
+        assert cols == report["output_colours"], \
+            f"{src}: file palette {cols} != report {report['output_colours']}"
+        print(f"PASS {src}: palette -> {cols}, extruders {exts}")
+        print("   " + r.stdout.strip().split("\n")[0])
+    # Paint codec: exact round-trip on known values + state sweep.
+    for s in ("8", "1C", "1C89"):
+        assert encode_paint(decode_paint(s)) == s, f"round-trip failed: {s}"
+    assert paint_leaves(decode_paint("1C")) == [(4, 1.0)]
+    for st in range(17):
+        tree = ("leaf", st)
+        assert decode_paint(encode_paint(tree)) == tree
+    print("PASS paint codec: round-trip identity on 8/1C/1C89, "
+          "states 0..16")
     # Sanity: dE00 known values.
     assert abs(delta_e00(hex_to_lab("#FF0000"), hex_to_lab("#FF0000"))) < 1e-9
     de_rg = delta_e00(hex_to_lab("#FF0000"), hex_to_lab("#00FF00"))
