@@ -1,0 +1,325 @@
+[
+  {
+    "input": "/home/hatch/workspace/proactivity/colourfold-tryit-2026-12-16/sunset-8colour.3mf",
+    "output": "/home/hatch/workspace/proactivity/colourfold-tryit-2026-12-16/sunset-8colour_4colour.3mf",
+    "input_meshes": 4,
+    "output_meshes": 4,
+    "input_vertices": 32,
+    "output_vertices": 32,
+    "input_triangles": 48,
+    "output_triangles": 48,
+    "geometry_exact_equal": true,
+    "input_color_groups": [],
+    "output_color_groups": [],
+    "input_base_material_groups": [],
+    "output_base_material_groups": [],
+    "output_triangle_property_sets": [
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ]
+    ],
+    "output_build_items": 4,
+    "lib3mf_read": "ok"
+  },
+  {
+    "input": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test4.3mf",
+    "output": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test4_out.3mf",
+    "input_meshes": 1,
+    "output_meshes": 1,
+    "input_vertices": 8,
+    "output_vertices": 8,
+    "input_triangles": 12,
+    "output_triangles": 12,
+    "geometry_exact_equal": true,
+    "input_color_groups": [],
+    "output_color_groups": [],
+    "input_base_material_groups": [],
+    "output_base_material_groups": [],
+    "output_triangle_property_sets": [
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ]
+    ],
+    "output_build_items": 1,
+    "lib3mf_read": "ok"
+  },
+  {
+    "input": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test5.3mf",
+    "output": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test5_out.3mf",
+    "input_meshes": 1,
+    "output_meshes": 1,
+    "input_vertices": 8,
+    "output_vertices": 8,
+    "input_triangles": 12,
+    "output_triangles": 12,
+    "geometry_exact_equal": true,
+    "input_color_groups": [],
+    "output_color_groups": [],
+    "input_base_material_groups": [],
+    "output_base_material_groups": [],
+    "output_triangle_property_sets": [
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ]
+    ],
+    "output_build_items": 1,
+    "lib3mf_read": "ok"
+  },
+  {
+    "input": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test8.3mf",
+    "output": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test8_out.3mf",
+    "input_meshes": 2,
+    "output_meshes": 2,
+    "input_vertices": 16,
+    "output_vertices": 16,
+    "input_triangles": 24,
+    "output_triangles": 24,
+    "geometry_exact_equal": true,
+    "input_color_groups": [],
+    "output_color_groups": [],
+    "input_base_material_groups": [],
+    "output_base_material_groups": [],
+    "output_triangle_property_sets": [
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ]
+    ],
+    "output_build_items": 2,
+    "lib3mf_read": "ok"
+  },
+  {
+    "input": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test_multi.3mf",
+    "output": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test_multi_out.3mf",
+    "input_meshes": 2,
+    "output_meshes": 2,
+    "input_vertices": 16,
+    "output_vertices": 16,
+    "input_triangles": 24,
+    "output_triangles": 24,
+    "geometry_exact_equal": true,
+    "input_color_groups": [],
+    "output_color_groups": [],
+    "input_base_material_groups": [],
+    "output_base_material_groups": [],
+    "output_triangle_property_sets": [
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ]
+    ],
+    "output_build_items": 2,
+    "lib3mf_read": "ok"
+  },
+  {
+    "input": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test_objpid.3mf",
+    "output": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test_objpid_out.3mf",
+    "input_meshes": 6,
+    "output_meshes": 6,
+    "input_vertices": 48,
+    "output_vertices": 48,
+    "input_triangles": 72,
+    "output_triangles": 72,
+    "geometry_exact_equal": true,
+    "input_color_groups": [],
+    "output_color_groups": [],
+    "input_base_material_groups": [],
+    "output_base_material_groups": [],
+    "output_triangle_property_sets": [
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ]
+    ],
+    "output_build_items": 6,
+    "lib3mf_read": "ok"
+  },
+  {
+    "input": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test_project4.3mf",
+    "output": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test_project4_out.3mf",
+    "input_meshes": 1,
+    "output_meshes": 1,
+    "input_vertices": 8,
+    "output_vertices": 8,
+    "input_triangles": 12,
+    "output_triangles": 12,
+    "geometry_exact_equal": true,
+    "input_color_groups": [],
+    "output_color_groups": [],
+    "input_base_material_groups": [],
+    "output_base_material_groups": [],
+    "output_triangle_property_sets": [
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ]
+    ],
+    "output_build_items": 1,
+    "lib3mf_read": "ok"
+  },
+  {
+    "input": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test_project6.3mf",
+    "output": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test_project6_out.3mf",
+    "input_meshes": 1,
+    "output_meshes": 1,
+    "input_vertices": 8,
+    "output_vertices": 8,
+    "input_triangles": 12,
+    "output_triangles": 12,
+    "geometry_exact_equal": true,
+    "input_color_groups": [],
+    "output_color_groups": [],
+    "input_base_material_groups": [],
+    "output_base_material_groups": [],
+    "output_triangle_property_sets": [
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ]
+    ],
+    "output_build_items": 1,
+    "lib3mf_read": "ok"
+  },
+  {
+    "input": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test_project_trim.3mf",
+    "output": "/home/hatch/workspace/parallel-projects/snapmaker-colourfold/tests/test_project_trim_out.3mf",
+    "input_meshes": 1,
+    "output_meshes": 1,
+    "input_vertices": 8,
+    "output_vertices": 8,
+    "input_triangles": 12,
+    "output_triangles": 12,
+    "geometry_exact_equal": true,
+    "input_color_groups": [],
+    "output_color_groups": [],
+    "input_base_material_groups": [],
+    "output_base_material_groups": [],
+    "output_triangle_property_sets": [
+      [
+        [
+          0,
+          0,
+          0,
+          0
+        ]
+      ]
+    ],
+    "output_build_items": 1,
+    "lib3mf_read": "ok"
+  }
+]
